@@ -1,0 +1,39 @@
+name: Insight Bot
+on:
+  schedule:
+    - cron: "5 */3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    env:
+      RUN_ONCE: "1"
+      NICHE: "insight"
+      USED_TOPICS_FILE: "used_topics.json"
+      TG_TOKEN: ${{ secrets.TG_TOKEN }}
+      TG_CHANNEL: ${{ secrets.TG_CHANNEL }}
+      VK_TOKEN: ${{ secrets.VK_TOKEN }}
+      VK_GROUP_TOKEN: ${{ secrets.VK_GROUP_TOKEN }}
+      VK_GROUP_ID: ${{ secrets.VK_GROUP_ID }}
+      CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_PROXY: ""
+      IMAGE_ENGINE: "gemini"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: sudo apt-get update && sudo apt-get install -y fonts-dejavu fonts-liberation
+      - run: pip install requests pillow
+      - run: python bot.py
+      - name: Save history
+        run: |
+          git config --global user.email "bot@local"
+          git config --global user.name "bot"
+          git add used_topics.json || true
+          git diff --quiet && git diff --staged --quiet || (git commit -m "history" && git push)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
