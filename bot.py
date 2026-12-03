@@ -10,20 +10,19 @@ import textwrap
 from PIL import Image, ImageDraw, ImageFont
 
 # ================= НАСТРОЙКИ =================
-NICHE = os.getenv("NICHE", "insight")   # insight | archive | aesthetics
+NICHE = os.getenv("NICHE", "insight")
 
 TG_TOKEN = os.getenv("TG_TOKEN", "")
 TG_CHANNEL = os.getenv("TG_CHANNEL", "")
-TG_CHANNEL_URL = os.getenv("TG_CHANNEL_URL", "")  # t.me/channel или @channel
 
 VK_TOKEN = os.getenv("VK_TOKEN", "")
 VK_GROUP_TOKEN = os.getenv("VK_GROUP_TOKEN", "")
 VK_GROUP_ID = os.getenv("VK_GROUP_ID", "")
-VK_GROUP_URL = os.getenv("VK_GROUP_URL", "")      # vk.com/group
 VK_API_VERSION = "5.199"
 
 CF_ACCOUNT_ID = os.getenv("CF_ACCOUNT_ID", "")
 CF_API_TOKEN = os.getenv("CF_API_TOKEN", "")
+
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_PROXY = os.getenv("GEMINI_PROXY", "")
 GEMINI_MODELS = [
@@ -152,7 +151,6 @@ PROMPTS = {
 """,
 }
 
-# ================= SUBJECTS (дедуп перифраз) =================
 SUBJECTS = {
 "insight": {
     "прокрастинация": ["откладыв", "прокрастин", "дедлайн", "до последн"],
@@ -177,7 +175,6 @@ def subject_of(theme):
             return subj
     return None
 
-# ================= СТИЛЬ КАРТИНОК =================
 STYLE_PREFIX = {
 "insight": "Surreal conceptual oil painting, visible brushstrokes, palette knife texture, dreamlike metaphor. ",
 "archive": "Dark academic oil painting, chiaroscuro, dramatic candlelight, archival mystery, visible brushstrokes, canvas texture. ",
@@ -191,18 +188,10 @@ OIL_SUFFIX = (
     "no artifacts, no deformed anatomy, no text, no letters, no watermark"
 )
 
-
-# =====================================================
-# 0. ОЧИСТКА ТЕКСТА
-# =====================================================
 def _clean(s):
     s = (s or "").replace("**", "").replace("*", "").replace("#", "").replace("`", "")
     return "\n".join(ln.strip() for ln in s.split("\n")).strip()
 
-
-# =====================================================
-# 1. ИСТОРИЯ + ЗАЩИТА ОТ ПОВТОРОВ
-# =====================================================
 def load_history():
     if os.path.exists(USED_TOPICS_FILE):
         try:
@@ -253,10 +242,6 @@ def too_similar(theme, headline):
             return True
     return False
 
-
-# =====================================================
-# 2. GEMINI (текст)
-# =====================================================
 def _extract(response, marker, next_markers):
     i = response.find(marker)
     if i == -1:
@@ -312,10 +297,6 @@ def ask_llm(prompt):
             break
     raise RuntimeError("Ни одна модель Gemini не ответила")
 
-
-# =====================================================
-# 3. ГЕНЕРАЦИЯ ПОСТА
-# =====================================================
 def generate_post():
     print(f"\n[{time.strftime('%H:%M:%S')}] Ниша={NICHE}, генерирую пост (в базе {len(HISTORY)} тем)")
     for attempt in range(1, 6):
@@ -345,10 +326,6 @@ def generate_post():
             time.sleep(3 * attempt)
     return "", "", ""
 
-
-# =====================================================
-# 4. КАРТИНКИ
-# =====================================================
 def _final_prompt(prompt):
     return f"{STYLE_PREFIX.get(NICHE, STYLE_PREFIX['aesthetics'])}{prompt}{OIL_SUFFIX}"
 
@@ -426,10 +403,6 @@ def make_image(prompt):
         print("    ⚠️ Gemini не смог, аварийно Cloudflare...")
     return generate_image_cloudflare(prompt)
 
-
-# =====================================================
-# 5. ЗАГОЛОВОК НА КАРТИНКУ
-# =====================================================
 def add_text_to_image(image_path, headline):
     if not headline or not os.path.exists(image_path):
         return image_path
@@ -466,10 +439,6 @@ def add_text_to_image(image_path, headline):
         print(f"⚠️ Наложение текста: {e}")
         return image_path
 
-
-# =====================================================
-# 6. ВК (только С фото + кросс-промо, ссылка с новой строки)
-# =====================================================
 def vk_request(method, token, **params):
     params.update({"access_token": token, "v": VK_API_VERSION})
     return requests.post(f"https://api.vk.com/method/{method}", data=params, timeout=60).json()
@@ -528,9 +497,7 @@ def post_to_vk(text, image_path=None):
         print(f"    🚫 Фото не загружено: {e} — ВК НЕ публикуем")
         return
 
-    # Кросс-промо: подпись + ссылка с НОВОЙ строки
-    if TG_CHANNEL_URL:
-        text = f"{text}\n\nПодписывайтесь также в Telegram:\n{TG_CHANNEL_URL}"
+    text = f"{text}\n\n🔵 Посты каждый день и в Telegram:\n{TG_CHANNEL}" if TG_CHANNEL else text
 
     print("    [2/2] Публикую пост...")
     params = {"owner_id": owner_id, "message": text, "from_group": 1, "attachments": att}
@@ -540,10 +507,6 @@ def post_to_vk(text, image_path=None):
     else:
         print(f"    ✅ ВК опубликован. ID: {post['response']['post_id']}")
 
-
-# =====================================================
-# 7. TELEGRAM (только С фото + кросс-промо, ссылка с новой строки)
-# =====================================================
 def post_to_telegram(text, image_path=None):
     if not TG_TOKEN or not TG_CHANNEL:
         return
@@ -552,8 +515,7 @@ def post_to_telegram(text, image_path=None):
         print("🚫 Нет фото — Telegram НЕ публикуем")
         return
 
-    # Кросс-промо: подпись + ссылка с НОВОЙ строки
-    link = f"\n\nПодписывайтесь также в ВК:\n{VK_GROUP_URL}" if VK_GROUP_URL else ""
+    link = f"\n\n🔵 Посты каждый день и в ВК:\n{VK_GROUP_ID}" if VK_GROUP_ID else ""
     limit = 1024
     body = text[: limit - len(link)] if link else text[:limit]
     caption = body + link
@@ -580,10 +542,6 @@ def post_to_telegram(text, image_path=None):
             time.sleep(10 * attempt)
     print("❌ ТГ: не удалось после 5 попыток")
 
-
-# =====================================================
-# 8. ПРОГОН (НЕТ ФОТО = НЕТ ПОСТА)
-# =====================================================
 def run_once():
     try:
         headline, text, img_prompt = generate_post()
