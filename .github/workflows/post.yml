@@ -7,8 +7,8 @@ permissions:
   contents: write
 jobs:
   post:
-    runs-on: ubuntu-latest
-      env:
+    runs-on: ubuntu-latest 
+    env:
       RUN_ONCE: "1"
       NICHE: "insight"
       USED_TOPICS_FILE: "used_topics.json"
