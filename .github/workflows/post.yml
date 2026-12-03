@@ -8,15 +8,17 @@ permissions:
 jobs:
   post:
     runs-on: ubuntu-latest
-    env:
+      env:
       RUN_ONCE: "1"
       NICHE: "insight"
       USED_TOPICS_FILE: "used_topics.json"
       TG_TOKEN: ${{ secrets.TG_TOKEN }}
       TG_CHANNEL: ${{ secrets.TG_CHANNEL }}
+      TG_CHANNEL_URL: ${{ secrets.TG_CHANNEL_URL }}   # ← ДОБАВИТЬ
       VK_TOKEN: ${{ secrets.VK_TOKEN }}
       VK_GROUP_TOKEN: ${{ secrets.VK_GROUP_TOKEN }}
       VK_GROUP_ID: ${{ secrets.VK_GROUP_ID }}
+      VK_GROUP_URL: ${{ secrets.VK_GROUP_URL }}       # ← ДОБАВИТЬ
       CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
       CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
