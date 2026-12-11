@@ -560,4 +560,4 @@ if __name__ == "__main__":
         print("🚀 локальный цикл: Инсайт дня")
         while True:
             run_once()
-            time.sleep(10800)
+            time.sleep(14400)
