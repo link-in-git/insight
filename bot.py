@@ -14,21 +14,16 @@ from PIL import Image, ImageDraw, ImageFont
 TG_TOKEN = os.getenv("TG_TOKEN", "")
 TG_CHANNEL = os.getenv("TG_CHANNEL", "")
 TG_CHANNEL_URL = os.getenv("TG_CHANNEL_URL", "")
-
 VK_TOKEN = os.getenv("VK_TOKEN", "")
 VK_GROUP_TOKEN = os.getenv("VK_GROUP_TOKEN", "")
 VK_GROUP_ID = os.getenv("VK_GROUP_ID", "")
 VK_GROUP_URL = os.getenv("VK_GROUP_URL", "")
 VK_API_VERSION = "5.199"
-
 CF_ACCOUNT_ID = os.getenv("CF_ACCOUNT_ID", "")
 CF_API_TOKEN = os.getenv("CF_API_TOKEN", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_PROXY = os.getenv("GEMINI_PROXY", "")
-GEMINI_MODELS = [
-    "gemini-flash-latest", "gemini-flash-lite-latest",
-    "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash",
-]
+GEMINI_MODELS = ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
 GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
 IMAGE_ENGINE = os.getenv("IMAGE_ENGINE", "gemini")
 USED_TOPICS_FILE = os.getenv("USED_TOPICS_FILE", "used_topics.json")
@@ -57,8 +52,9 @@ PROMPT = """
 5. Вопрос читателю в конце (отдельная строка).
 
 ТЕКСТ: чистый русский, обычные слова, БЕЗ спецсимволов, невидимых знаков и искажений.
-Внутри абзаца НЕ делай переносов строк и НЕ разрывай слова (особенно дефисные); абзацы разделяй только пустой строкой.
-ЗАГОЛОВОК до 40 символов, естественная русская фраза без опечаток и транслитераций.
+Внутри абзаца НЕ делай переносов строк и НЕ разрывай слова (особенно дефисные like когда-нибудь, из-за);
+абзацы разделяй только пустой строкой.
+ЗАГОЛОВОК до 40 символов, естественная русская фраза без опечаток и транслитераций; проверь орфографию каждого слова.
 ПРОМПТ на АНГЛИЙСКОМ: сюрреалистичная визуальная метафора темы, масляная живопись; начни с
 'Surreal metaphor oil painting, visible brushstrokes, palette knife texture,' затем до 25 слов; БЕЗ текста и букв.
 
@@ -98,14 +94,12 @@ def _clean(s):
     return "\n".join(ln.strip() for ln in s.split("\n")).strip()
 
 def format_post(text):
+    # сшиваем разорванные дефисные слова ЛЮБОЙ глубины переноса (в т.ч. через пустую строку) ДО разбивки
+    text = re.sub(r"([а-яёa-z])-\s*\n+\s*([а-яёa-z])", r"\1-\2", text, flags=re.I)
+    text = re.sub(r"([а-яёa-z])\s*\n+\s*-([а-яёa-z])", r"\1-\2", text, flags=re.I)
     paras = re.split(r"\n\s*\n", text)
-    merged = []
-    for p in paras:
-        p = re.sub(r"([а-яёa-z])-\s*\n\s*([а-яёa-z])", r"\1-\2", p, flags=re.I)
-        p = re.sub(r"([а-яёa-z])\s*\n\s*-([а-яёa-z])", r"\1-\2", p, flags=re.I)
-        p = re.sub(r"\s*\n\s*", " ", p)
-        merged.append(p.strip())
-    text = "\n\n".join(merged)
+    merged = [re.sub(r"\s*\n\s*", " ", p).strip() for p in paras]
+    text = "\n\n".join(p for p in merged if p)
     text = re.sub(r"(?<!\n)([\U0001F300-\U0001FAFF☀-])", r"\n\1", text)
     lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
     blocks = []
@@ -162,11 +156,14 @@ def too_similar(theme, headline):
     if headline and headline.lower() in [d.get("headline", "").lower() for d in HISTORY]:
         return True
     nt = _stem_tokens(theme + " " + headline)
+    nh = _stem_tokens(headline)
     if not nt:
         return False
     for d in HISTORY:
-        ot = set(d.get("fp") or [])
-        if _contain(nt, ot) >= 0.6:
+        if _contain(nt, set(d.get("fp") or [])) >= 0.6:
+            return True
+        oh = _stem_tokens(d.get("headline", ""))
+        if nh and oh and _contain(nh, oh) >= 0.5:
             return True
     return False
 
