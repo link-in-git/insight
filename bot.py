@@ -157,7 +157,8 @@ def format_post(text):
     text = "\n\n".join(blocks)
 
     # финальная страховка: осиротевший U+002D приклеить и сделать неразрывным
-    text = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-(?=[а-яёa-z])", r"\1\u2011", text, flags=re.I)
+    # ИСПРАВЛЕНО: "\\1\u2011" вместо r"\1\u2011"
+    text = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-(?=[а-яёa-z])", "\\1\u2011", text, flags=re.I)
     return text
 
 
