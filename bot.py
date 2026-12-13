@@ -2,6 +2,7 @@ import requests
 import time
 import random
 import os
+import sys
 import base64
 import io
 import json
@@ -29,7 +30,10 @@ IMAGE_ENGINE = os.getenv("IMAGE_ENGINE", "gemini")
 USED_TOPICS_FILE = os.getenv("USED_TOPICS_FILE", "used_topics.json")
 MAX_USED_TOPICS = 1000
 
-GARBLE_RE = re.compile(r"[̀-ͯᴀ-퟿​-‏﻿­⁠]")
+GARBLE_RE = re.compile(r"[\u0300-\u036f\u1d00-\ud7ff\u200b-\u200f\ufeff\u00ad\u2060]")
+LINE_SEPS = ("\u2028", "\u2029", "\u000b", "\u000c")
+HYPHEN_VARIANTS = ("\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015",
+                   "\ufe58", "\ufe63", "\uff0d", "\u00ad")
 
 SPARKS = [
     "память и воспоминания", "сон и сновидения", "внимание и фокус", "прокрастинация",
@@ -39,25 +43,21 @@ SPARKS = [
 
 PROMPT = """
 Ты — автор канала «Инсайт дня». Коротко, тепло, по делу, без воды.
-
 ШАГ 1: выбери тему САМ: психология повседневности, работа мозга, привычки, эмоции, сон, память,
 внимание, прокрастинация, отношения с собой. Только проверенные механизмы; НЕ выдумывай исследования,
 имена, вузы, точные годы и цифры. НЕ преувеличивай.
-
 ШАГ 2: ПОСТ.
 1. Хук-вопрос или парадокс (до 15 слов), отдельная строка.
 2. Тело 300-500 симв: 2-3 абзаца через пустую строку, эмодзи в начале абзаца; объясни механизм просто и правильно.
 3. Практический вывод-совет (1-2 предложения).
 4. Отдельная строка: '📌 Сохрани, чтобы не потерять.'
 5. Вопрос читателю в конце (отдельная строка).
-
-ТЕКСТ: чистый русский, обычные слова, БЕЗ спецсимволов, невидимых знаков и искажений.
-Внутри абзаца НЕ делай переносов строк и НЕ разрывай слова (особенно дефисные like когда-нибудь, из-за);
-абзацы разделяй только пустой строкой.
-ЗАГОЛОВОК до 40 символов, естественная русская фраза без опечаток и транслитераций; проверь орфографию каждого слова.
-ПРОМПТ на АНГЛИЙСКОМ: сюрреалистичная визуальная метафора темы, масляная живопись; начни с
+ТЕКСТ: чистый русский, обычные слова, БЕЗ спецсимволов и невидимых знаков.
+ЗАПРЕЩЕНЫ слова с дефисом (из-за, когда-нибудь, что-то, по-прежнему): заменяй синонимами без дефиса
+(по причине, однажды, нечто, всё ещё). Внутри абзаца НЕ делай переносов строк; абзацы разделяй пустой строкой.
+ЗАГОЛОВОК до 40 символов, без опечаток и транслитераций.
+ПРОМПТ на АНГЛИЙСКОМ: сюрреалистичная метафора темы маслом; начни с
 'Surreal metaphor oil painting, visible brushstrokes, palette knife texture,' затем до 25 слов; БЕЗ текста и букв.
-
 Формат строго (без markdown, без звёздочек и решёток):
 ТЕМА: [5-10 слов]
 ЗАГОЛОВОК: [...]
@@ -65,9 +65,21 @@ PROMPT = """
 ПРОМПТ: [англ. сцена маслом]
 """
 
+FALLBACK_PROMPT = """
+Напиши короткий пост для канала «Инсайт дня» про один проверенный психологический механизм повседневности.
+Без выдуманных исследований, имён, годов и цифр. Без слов с дефисом. Без переносов строк внутри абзаца.
+Структура: хук-вопрос; 2 абзаца через пустую строку с эмодзи в начале; совет; строка '📌 Сохрани, чтобы не потерять.'; вопрос читателю.
+ЗАГОЛОВОК до 40 символов. ПРОМПТ англ. до 25 слов, начни с 'Surreal metaphor oil painting, visible brushstrokes, palette knife texture,'; без текста.
+Формат строго:
+ТЕМА: [...]
+ЗАГОЛОВОК: [...]
+ТЕКСТ: [...]
+ПРОМПТ: [...]
+"""
+
 PROOFREAD_PROMPT = """
 Ты — корректор. Заголовок: {headline}
-Исправь ВСЕ опечатки и орфографические ошибки; каждое слово — реальное русское слово в правильной форме.
+Исправь ВСЕ опечатки; каждое слово — реальное русское слово в правильной форме.
 Сохрани смысл и длину до 40 символов. Если ошибок нет — верни без изменений.
 Верни ТОЛЬКО одну строку заголовка.
 """
@@ -83,17 +95,8 @@ OIL_SUFFIX = (
 
 
 # =====================================================
-# 0. ОЧИСТКА + САНИТАР + ФОРМАТИРОВАНИЕ
+# 0. САНИТАР + ФОРМАТИРОВАНИЕ
 # =====================================================
-# ================= КОНСТАНТЫ (только escape, никаких литеральных невидимых символов) =================
-import re
-import unicodedata
-
-LINE_SEPS = ("\u2028", "\u2029", "\u000b", "\u000c")
-HYPHEN_VARIANTS = ("\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015",
-                   "\ufe58", "\ufe63", "\uff0d", "\u00ad")
-
-
 def _clean(s):
     s = (s or "").replace("**", "").replace("*", "").replace("#", "").replace("`", "")
     for ls in LINE_SEPS:
@@ -101,7 +104,7 @@ def _clean(s):
             s = s.replace(ls, "\n")
     s = s.replace("\r\n", "\n").replace("\r", "\n")
     for h in HYPHEN_VARIANTS:
-        if h:                      # защита от пустой строки (иначе дефис между каждым символом)
+        if h:
             s = s.replace(h, "-")
     s = unicodedata.normalize("NFKC", s)
     s = "".join(ch for ch in s
@@ -120,7 +123,7 @@ def format_post(text):
             text = text.replace(h, "-")
     text = re.sub(r"\s*(🔓|🔒)\s*", r"\n\1 ", text)
 
-    # страховка: сшиваем реальные дефисные разрывы через любые переносы
+    # сшиваем реальные дефисные разрывы через любые переносы
     text = re.sub(r"([а-яёa-z,;:])-\s*\n+\s*([а-яёa-z])", r"\1-\2", text, flags=re.I)
     text = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-([а-яёa-z])", r"\1-\2", text, flags=re.I)
 
@@ -137,11 +140,10 @@ def format_post(text):
             out.append(p)
     text = "\n\n".join(out)
 
-    # внутрисловные дефисы -> НЕразрывный U+2011 (ВК/ТГ не переносят по нему строку)
-    # ВАЖНО: это делаем ДО эмодзи-шага, чтобы дефисы уже не могли оторваться
+    # внутрисловные дефисы -> U+2011 (НЕразрывный). Строго ДО эмодзи-шага.
     text = re.sub(r"(?<=[а-яёa-z])-(?=[а-яёa-z])", "\u2011", text, flags=re.I)
 
-    # эмодзи-якоря: класс ТОЛЬКО эмодзи (без дефиса внутри!)
+    # эмодзи-якоря: класс ТОЛЬКО эмодзи (без литерального дефиса внутри!)
     text = re.sub(r"(?<!\n)([\U0001F300-\U0001FAFF\u2600])", r"\n\1", text)
 
     lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
@@ -154,10 +156,23 @@ def format_post(text):
             blocks.append(ln)
     text = "\n\n".join(blocks)
 
-    # финальная страховка: если дефис всё-таки оторвался — сшиваем и делаем неразрывным
+    # финальная страховка: осиротевший U+002D приклеить и сделать неразрывным
     text = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-(?=[а-яёa-z])", r"\1\u2011", text, flags=re.I)
-
     return text
+
+
+def final_text(t):
+    """Минимальная страховка перед отправкой в ВК/ТГ."""
+    t = t or ""
+    for ls in LINE_SEPS:
+        if ls:
+            t = t.replace(ls, "\n")
+    t = t.replace("\r\n", "\n").replace("\r", "\n")
+    t = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-\s*([а-яёa-z])", r"\1-\2", t, flags=re.I)
+    t = re.sub(r"([а-яёa-z,;:])-\s*\n+\s*([а-яёa-z])", r"\1-\2", t, flags=re.I)
+    t = re.sub(r"(?<=[а-яёa-z])-(?=[а-яёa-z])", "\u2011", t, flags=re.I)
+    return t
+
 
 # =====================================================
 # 1. ИСТОРИЯ + ДЕДУП
@@ -266,6 +281,7 @@ def _ask_once(prompt, temp=0.5):
             data = r.json()
             cands = data.get("candidates") or []
             if not cands:
+                print(f"    ⚠️ {model}: пустой ответ (возможно, лимит/блокировка)")
                 break
             parts = cands[0].get("content", {}).get("parts", [])
             text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
@@ -296,32 +312,29 @@ def proofread_headline(headline):
 # =====================================================
 # 3. ГЕНЕРАЦИЯ ПОСТА
 # =====================================================
-def generate_post():
-    print(f"\n[{time.strftime('%H:%M:%S')}] Инсайт, генерирую (в базе {len(HISTORY)} тем)")
-    spark = random.choice(SPARKS)
-    recent = [d.get("theme", "") for d in HISTORY[-8:]]
-    prompt = PROMPT + (
-        f"\n\nСЛУЧАЙНАЯ ИСКРА (НЕ ограничение): {spark}.\n"
-        f"НЕ ПОВТОРЯЙ недавние темы: {'; '.join(recent)}\n"
-    )
-    for attempt in range(1, 6):
+def _try_prompt(prompt, attempts, tag):
+    for attempt in range(1, attempts + 1):
         try:
             response = ask_llm(prompt)
+            if not response:
+                print(f"    ⚠️ {tag} попытка {attempt}: модель не ответила")
+                time.sleep(3 * attempt)
+                continue
             raw_text = _extract(response, "ТЕКСТ:", ["ПРОМПТ:"], clean=False)
             if GARBLE_RE.search(raw_text):
-                print(f"    ⚠️ Попытка {attempt}: искажённые символы, перегенерирую...")
+                print(f"    ⚠️ {tag} попытка {attempt}: искажённые символы")
                 continue
             theme = _extract(response, "ТЕМА:", ["ЗАГОЛОВОК:", "ТЕКСТ:", "ПРОМПТ:"])
             headline = _extract(response, "ЗАГОЛОВОК:", ["ТЕКСТ:", "ПРОМПТ:"])
             text = _clean(raw_text)
             img_prompt = _extract(response, "ПРОМПТ:", [])
             if not theme or not text or not img_prompt:
-                print(f"    ⚠️ Попытка {attempt}: неполный ответ. Сырой: {response[:300]!r}")
+                print(f"    ⚠️ {tag} попытка {attempt}: неполный формат. Сырой: {response[:200]!r}")
                 continue
             headline = proofread_headline(headline)
             norm = " ".join(theme.lower().split()).strip().rstrip(".,!?;:")
             if norm in USED_SET or too_similar(theme, headline):
-                print(f"    ⚠️ Попытка {attempt}: повтор/перефраз, повторяю...")
+                print(f"    ⚠️ {tag} попытка {attempt}: повтор/перефраз")
                 continue
             fp = _fp_of(theme, headline, text)
             HISTORY.append({"theme": norm, "headline": headline, "fp": fp})
@@ -330,9 +343,23 @@ def generate_post():
             print(f"✅ Пост готов! Тема: «{theme}»")
             return headline, text, img_prompt
         except Exception as e:
-            print(f"❌ Ошибка ИИ (попытка {attempt}): {e}")
+            print(f"❌ {tag} ошибка (попытка {attempt}): {e}")
             time.sleep(3 * attempt)
     return "", "", ""
+
+def generate_post():
+    print(f"\n[{time.strftime('%H:%M:%S')}] Инсайт, генерирую (в базе {len(HISTORY)} тем)")
+    spark = random.choice(SPARKS)
+    recent = [d.get("theme", "") for d in HISTORY[-8:]]
+    prompt = PROMPT + (
+        f"\n\nСЛУЧАЙНАЯ ИСКРА (НЕ ограничение): {spark}.\n"
+        f"НЕ ПОВТОРЯЙ недавние темы: {'; '.join(recent)}\n"
+    )
+    h, t, p = _try_prompt(prompt, 5, "основной")
+    if not t:
+        print("    ⚠️ Основной промпт не дал поста — пробую запасной...")
+        h, t, p = _try_prompt(FALLBACK_PROMPT, 2, "запасной")
+    return h, t, p
 
 
 # =====================================================
@@ -408,12 +435,18 @@ def generate_image_cloudflare(prompt):
     return None
 
 def make_image(prompt):
-    if IMAGE_ENGINE == "gemini":
-        img = generate_image_gemini(prompt)
+    for round_num in range(1, 3):
+        if IMAGE_ENGINE == "gemini":
+            img = generate_image_gemini(prompt)
+            if img:
+                return img
+            print("    ⚠️ Gemini не смог, пробую Cloudflare...")
+        img = generate_image_cloudflare(prompt)
         if img:
             return img
-        print("    ⚠️ Gemini не смог, аварийно Cloudflare...")
-    return generate_image_cloudflare(prompt)
+        print(f"    ⚠️ Раунд {round_num}: картинки нет, повторяю...")
+        time.sleep(5)
+    return None
 
 
 # =====================================================
@@ -500,11 +533,11 @@ def vk_upload_photo(image_path, gid):
 def post_to_vk(text, image_path=None):
     print("\n[-] ВК...")
     if not VK_GROUP_TOKEN or not VK_GROUP_ID:
-        print("⚠️ пропуск ВК")
-        return
+        print("⚠️ пропуск ВК: нет токена/ID")
+        return False
     if not image_path or not os.path.exists(image_path):
         print("🚫 Нет фото — ВК НЕ публикуем")
-        return
+        return False
     gid = str(VK_GROUP_ID).lstrip("-")
     owner_id = -int(gid)
     print("    [1/2] Загружаю фото...")
@@ -513,16 +546,19 @@ def post_to_vk(text, image_path=None):
         print(f"    ✅ Фото: {att}")
     except Exception as e:
         print(f"    🚫 Фото не загружено: {e} — ВК НЕ публикуем")
-        return
+        return False
+    text = final_text(text)
     if TG_CHANNEL_URL:
         text = f"{text}\n\n🔵 Посты каждый день и в Telegram:\n{TG_CHANNEL_URL}"
+    print("    ОТПРАВКА ВК:", repr(text[:220]))
     print("    [2/2] Публикую пост...")
     params = {"owner_id": owner_id, "message": text, "from_group": 1, "attachments": att}
     post = vk_request("wall.post", VK_GROUP_TOKEN, **params)
     if "error" in post:
         print(f"    ❌ wall.post: {post['error']}")
-    else:
-        print(f"    ✅ ВК опубликован. ID: {post['response']['post_id']}")
+        return False
+    print(f"    ✅ ВК опубликован. ID: {post['response']['post_id']}")
+    return True
 
 
 # =====================================================
@@ -545,23 +581,28 @@ def _tg_request(method, data=None, files=None):
 
 def post_to_telegram(text, image_path=None):
     if not TG_TOKEN or not TG_CHANNEL:
-        return
+        print("⚠️ пропуск ТГ: нет токена/канала")
+        return False
     print("\n[-] Telegram...")
     if not image_path or not os.path.exists(image_path):
         print("🚫 Нет фото — Telegram НЕ публикуем")
-        return
+        return False
+    text = final_text(text)
     link = f"\n\n🔵 Посты каждый день и в ВК:\n{VK_GROUP_URL}" if VK_GROUP_URL else ""
     full = text + link
     if len(full) <= 1024:
         caption, extra = full, None
     else:
-        caption, extra = text.split("\n")[0][:200], full
+        caption, extra = final_text(text.split("\n")[0][:200]), full
+    print("    ОТПРАВКА ТГ:", repr(caption[:220]))
     with open(image_path, "rb") as ph:
         r = _tg_request("sendPhoto",
                         data={"chat_id": TG_CHANNEL, "caption": caption},
                         files={"photo": ("image.jpg", ph, "image/jpeg")})
+    ok = False
     if r is not None and r.status_code == 200:
         print("✅ Telegram: фото")
+        ok = True
         if extra:
             r2 = _tg_request("sendMessage", data={"chat_id": TG_CHANNEL, "text": extra})
             if r2 is not None and r2.status_code == 200:
@@ -570,6 +611,7 @@ def post_to_telegram(text, image_path=None):
                 print(f"❌ ТГ текст: {r2.text[:200] if r2 is not None else 'нет ответа'}")
     else:
         print(f"❌ ТГ: {r.text[:200] if r is not None else 'нет ответа'}")
+    return ok
 
 
 # =====================================================
@@ -580,27 +622,33 @@ def run_once():
         headline, text, img_prompt = generate_post()
         text = format_post(_clean(text))
         if not text or not img_prompt:
-            print("⚠️ Нет текста/промпта — пропускаю прогон")
-            return
+            print("🚫 ИТОГ: поста НЕТ — генерация не дала валидный текст/промпт")
+            return False
         image_path = make_image(img_prompt)
         if not image_path:
-            print("🚫 Фото не получено — пост НЕ публикуется")
-            return
+            print("🚫 ИТОГ: поста НЕТ — картинка не получена ни одним движком")
+            return False
         if headline:
             image_path = add_text_to_image(image_path, headline)
-        post_to_vk(text, image_path)
-        post_to_telegram(text, image_path)
+        ok_vk = post_to_vk(text, image_path)
+        ok_tg = post_to_telegram(text, image_path)
         if image_path and os.path.exists(image_path):
             os.remove(image_path)
             print("🗑️ временный файл удалён")
+        if ok_vk or ok_tg:
+            print(f"✅ ИТОГ: пост опубликован (ВК={ok_vk}, ТГ={ok_tg})")
+            return True
+        print("🚫 ИТОГ: поста НЕТ — обе площадки отказали")
+        return False
     except Exception as e:
-        print(f"💥 {e}")
+        print(f"💥 ИТОГ: поста НЕТ — исключение: {e}")
         import traceback; traceback.print_exc()
+        return False
 
 if __name__ == "__main__":
     if os.getenv("RUN_ONCE") == "1":
         print("🚀 GitHub Actions: Инсайт дня")
-        run_once()
+        sys.exit(0 if run_once() else 1)
     else:
         print("🚀 локальный цикл: Инсайт дня")
         while True:
