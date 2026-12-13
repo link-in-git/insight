@@ -182,7 +182,8 @@ def _stem_tokens(s):
     return {w[:6] for w in re.findall(r"[а-яё]{4,}", (s or "").lower())}
 
 def _fp_of(theme, headline, text=""):
-    return sorted(_stem_tokens(f"{theme} {headline} {text[:400]}"))
+    # Не включаем текст в отпечаток, чтобы избежать ложных срабатываний дедупликатора
+    return sorted(_stem_tokens(f"{theme} {headline}"))
 
 def load_history():
     if os.path.exists(USED_TOPICS_FILE):
@@ -224,10 +225,12 @@ def too_similar(theme, headline):
     if not nt:
         return False
     for d in HISTORY:
-        if _contain(nt, set(d.get("fp") or [])) >= 0.6:
+        # Сравниваем только с темой и заголовком старых постов (порог поднят до 0.8)
+        past_fp = set(d.get("fp") or [])
+        if past_fp and _contain(nt, past_fp) >= 0.8:
             return True
         oh = _stem_tokens(d.get("headline", ""))
-        if nh and oh and _contain(nh, oh) >= 0.5:
+        if nh and oh and _contain(nh, oh) >= 0.8:
             return True
     return False
 
@@ -263,32 +266,40 @@ def _gemini_call(model, prompt, sess, temp=0.5):
 def _ask_once(prompt, temp=0.5):
     sess = _gemini_session()
     for model in GEMINI_MODELS:
-        for attempt in range(1, 3):
-            try:
-                r = _gemini_call(model, prompt, sess, temp)
-            except requests.exceptions.Timeout:
-                print(f"    ⚠️ {model}: таймаут, след. модель...")
-                break
-            if r.status_code == 404:
-                print(f"    ⚠️ {model}: нет модели, пропускаю...")
-                break
-            if r.status_code in (429, 503):
-                print(f"    ⚠️ {model}: {r.status_code}, жду 25с...")
-                time.sleep(25)
-                continue
-            if r.status_code != 200:
-                print(f"    ❌ {model} HTTP {r.status_code}: {r.text[:200]}")
-                break
-            data = r.json()
-            cands = data.get("candidates") or []
-            if not cands:
-                print(f"    ⚠️ {model}: пустой ответ (возможно, лимит/блокировка)")
-                break
-            parts = cands[0].get("content", {}).get("parts", [])
-            text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
-            if text:
-                return text
-            break
+        try:
+            r = _gemini_call(model, prompt, sess, temp)
+        except requests.exceptions.Timeout:
+            print(f"    ⚠️ {model}: таймаут, след. модель...")
+            continue
+        
+        if r.status_code == 404:
+            print(f"    ⚠️ {model}: нет модели, пропускаю...")
+            continue
+            
+        if r.status_code == 429:
+            print(f"    ⚠️ {model}: 429 (превышен лимит), пробую следующую...")
+            continue
+            
+        if r.status_code == 503:
+            print(f"    ⚠️ {model}: 503 (перегрузка), жду 10с...")
+            time.sleep(10)
+            continue
+            
+        if r.status_code != 200:
+            print(f"    ❌ {model} HTTP {r.status_code}: {r.text[:200]}")
+            continue
+            
+        data = r.json()
+        cands = data.get("candidates") or []
+        if not cands:
+            print(f"    ⚠️ {model}: пустой ответ (возможно, блокировка)")
+            continue
+            
+        parts = cands[0].get("content", {}).get("parts", [])
+        text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+        if text:
+            return text
+            
     return ""
 
 def ask_llm(prompt, temp=0.5):
@@ -321,28 +332,38 @@ def _try_prompt(prompt, attempts, tag):
                 print(f"    ⚠️ {tag} попытка {attempt}: модель не ответила")
                 time.sleep(3 * attempt)
                 continue
+                
             raw_text = _extract(response, "ТЕКСТ:", ["ПРОМПТ:"], clean=False)
-            if GARBLE_RE.search(raw_text):
-                print(f"    ⚠️ {tag} попытка {attempt}: искажённые символы")
+            
+            # УБРАНА проверка GARBLE_RE, так как _clean() ниже сама вырезает невидимые символы.
+            # Оставляем только защиту от сильного "залипания" спецсимволов.
+            if len(GARBLE_RE.findall(raw_text)) > 10:
+                print(f"    ⚠️ {tag} попытка {attempt}: сильное искажение символов")
                 continue
+                
             theme = _extract(response, "ТЕМА:", ["ЗАГОЛОВОК:", "ТЕКСТ:", "ПРОМПТ:"])
             headline = _extract(response, "ЗАГОЛОВОК:", ["ТЕКСТ:", "ПРОМПТ:"])
             text = _clean(raw_text)
             img_prompt = _extract(response, "ПРОМПТ:", [])
+            
             if not theme or not text or not img_prompt:
                 print(f"    ⚠️ {tag} попытка {attempt}: неполный формат. Сырой: {response[:200]!r}")
                 continue
+                
             headline = proofread_headline(headline)
             norm = " ".join(theme.lower().split()).strip().rstrip(".,!?;:")
+            
             if norm in USED_SET or too_similar(theme, headline):
                 print(f"    ⚠️ {tag} попытка {attempt}: повтор/перефраз")
                 continue
+                
             fp = _fp_of(theme, headline, text)
             HISTORY.append({"theme": norm, "headline": headline, "fp": fp})
             USED_SET.add(norm)
             save_history(HISTORY)
             print(f"✅ Пост готов! Тема: «{theme}»")
             return headline, text, img_prompt
+            
         except Exception as e:
             print(f"❌ {tag} ошибка (попытка {attempt}): {e}")
             time.sleep(3 * attempt)
