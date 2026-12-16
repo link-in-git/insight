@@ -35,6 +35,12 @@ LINE_SEPS = ("\u2028", "\u2029", "\u000b", "\u000c")
 HYPHEN_VARIANTS = ("\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015",
                    "\ufe58", "\ufe63", "\uff0d", "\u00ad")
 
+EMOJI_CHARS = (
+    r"\U0001F000-\U0001FAFF"
+    r"\u2600-\u27BF"
+    r"\u2B00-\u2BFF"
+)
+
 SPARKS = [
     "память и воспоминания", "сон и сновидения", "внимание и фокус", "прокрастинация",
     "эмоции и тревога", "привычки и рутина", "мотивация и цели", "усталость и восстановление",
@@ -97,8 +103,33 @@ OIL_SUFFIX = (
 # =====================================================
 # 0. САНИТАР + ФОРМАТИРОВАНИЕ
 # =====================================================
+def _fix_tofu_emoji(s):
+    """Убирает/заменяет эмодзи Unicode 13+, которые ВК рисует как ▯ (например, 🪞)."""
+    repl = {
+        "🪞": "🖼️",
+        "🪟": "🖼️",
+        "🪨": "🪨",
+        "🫀": "❤️",
+        "🫁": "💨",
+        "🫂": "🤗",
+        "🫧": "💭",
+        "🫠": "😅",
+        "🫣": "🙈",
+        "🫤": "😕",
+        "🫥": "😶",
+        "🫨": "😵",
+    }
+    for k, v in repl.items():
+        s = s.replace(k, v)
+    # Остальные редкие эмодзи из блока 1FA70–1FAFF заменяем на безопасные/убираем
+    s = re.sub(r"[\U0001FA70-\U0001FAFF]", "", s)
+    s = s.replace("\ufe0f", "")
+    return s
+
+
 def _clean(s):
-    s = (s or "").replace("**", "").replace("*", "").replace("#", "").replace("`", "")
+    s = _fix_tofu_emoji(s or "")
+    s = s.replace("**", "").replace("*", "").replace("#", "").replace("`", "")
     for ls in LINE_SEPS:
         if ls:
             s = s.replace(ls, "\n")
@@ -114,6 +145,7 @@ def _clean(s):
 
 
 def format_post(text):
+    text = _fix_tofu_emoji(text or "")
     for ls in LINE_SEPS:
         if ls:
             text = text.replace(ls, "\n")
@@ -121,44 +153,55 @@ def format_post(text):
     for h in HYPHEN_VARIANTS:
         if h:
             text = text.replace(h, "-")
-    text = re.sub(r"\s*(🔓|🔒)\s*", r"\n\1 ", text)
 
-    # сшиваем реальные дефисные разрывы через любые переносы
+    # 1. Статус 🔒/🔓 всегда отдельным абзацем
+    text = re.sub(r"[ \t]*(🔒|🔓)[ \t]*", r"\n\n\1 ", text)
+
+    # 2. Сшиваем реальные дефисные разрывы через любые переносы
     text = re.sub(r"([а-яёa-z,;:])-\s*\n+\s*([а-яёa-z])", r"\1-\2", text, flags=re.I)
     text = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-([а-яёa-z])", r"\1-\2", text, flags=re.I)
 
-    paras = re.split(r"\n\s*\n", text)
-    merged = [re.sub(r"\s*\n\s*", " ", p).strip() for p in paras]
-    merged = [p for p in merged if p]
+    # 3. Любой эмодзи (включая ⚡, ❌, ✅, 💡) в середине текста -> с нового абзаца
+    text = re.sub(rf"(?<=[.!?…])\s+([{EMOJI_CHARS}])", r"\n\n\1", text)
+    text = re.sub(rf"[ \t]+([{EMOJI_CHARS}])", r"\n\n\1", text)
+    text = re.sub(rf"(?<!\n)([{EMOJI_CHARS}])", r"\n\n\1", text)
 
-    out = []
-    for p in merged:
-        if out and (p.startswith("-")
-                    or (p[:1].islower() and not out[-1].endswith((".", "!", "?", "…", ":")))):
-            out[-1] = (out[-1] + p) if p.startswith("-") else (out[-1] + " " + p)
-        else:
-            out.append(p)
-    text = "\n\n".join(out)
-
-    # внутрисловные дефисы -> U+2011 (НЕразрывный). Строго ДО эмодзи-шага.
-    text = re.sub(r"(?<=[а-яёa-z])-(?=[а-яёa-z])", "\u2011", text, flags=re.I)
-
-    # эмодзи-якоря: класс ТОЛЬКО эмодзи (без литерального дефиса внутри!)
-    text = re.sub(r"(?<!\n)([\U0001F300-\U0001FAFF\u2600])", r"\n\1", text)
-
+    # 4. Разбиваем по строкам (Gemini часто ставит одиночный \n вместо \n\n)
     lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
     blocks = []
     for ln in lines:
-        if blocks and (blocks[-1].startswith("📌") or ln.startswith("-")):
-            sep = "" if ln.startswith("-") else "\n"
-            blocks[-1] = blocks[-1] + sep + ln
+        if not blocks:
+            blocks.append(ln)
+            continue
+
+        prev = blocks[-1]
+        # Эмодзи/статус в начале строки — всегда новый абзац
+        if re.match(rf"^([{EMOJI_CHARS}]|🔒|🔓)", ln):
+            blocks.append(ln)
+        # Если предыдущий блок — 📌 или ❌/✅ Сохрани, то вопрос идёт с новой строки без пустой
+        elif prev.startswith("📌") or re.match(r"^(?:❌|✅)\s*Сохрани", prev):
+            blocks.append(ln)
+        # Склеиваем только явный обрыв середины предложения (строчная буква и нет точки в конце prev)
+        elif ln[:1].islower() and not prev.endswith((".", "!", "?", "…", ":")):
+            blocks[-1] = prev + " " + ln
+        elif ln.startswith("-"):
+            blocks[-1] = prev + ln
         else:
             blocks.append(ln)
+
     text = "\n\n".join(blocks)
 
-    # финальная страховка: осиротевший U+002D приклеить и сделать неразрывным
-    # ИСПРАВЛЕНО: "\\1\u2011" вместо r"\1\u2011"
-    text = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-(?=[а-яёa-z])", "\\1\u2011", text, flags=re.I)
+    # 5. Если 📌/❌ Сохрани склеились с вопросом в одну строку — разносим по строкам
+    text = re.sub(r"((?:📌|❌|✅)\s*Сохрани[^\n]*?[.!])\s+(?=[А-ЯЁA-Z])", r"\1\n", text)
+    # 📌 + вопрос всегда с одинарным переносом (без пустой строки)
+    text = re.sub(r"(📌[^\n]+)\n\n+", r"\1\n", text)
+    text = re.sub(r"((?:❌|✅)\s*Сохрани[^\n]+)\n\n+", r"\1\n", text)
+
+    # 6. Внутрисловные дефисы -> неразрывный U+2011
+    text = re.sub(r"(?<=[а-яёa-z])-(?=[а-яёa-z])", "\u2011", text, flags=re.I)
+
+    # 7. Нормализуем лишние переносы
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text
 
 
@@ -182,7 +225,6 @@ def _stem_tokens(s):
     return {w[:6] for w in re.findall(r"[а-яё]{4,}", (s or "").lower())}
 
 def _fp_of(theme, headline, text=""):
-    # Не включаем текст в отпечаток, чтобы избежать ложных срабатываний дедупликатора
     return sorted(_stem_tokens(f"{theme} {headline}"))
 
 def load_history():
@@ -225,7 +267,6 @@ def too_similar(theme, headline):
     if not nt:
         return False
     for d in HISTORY:
-        # Сравниваем только с темой и заголовком старых постов (порог поднят до 0.8)
         past_fp = set(d.get("fp") or [])
         if past_fp and _contain(nt, past_fp) >= 0.8:
             return True
@@ -335,8 +376,6 @@ def _try_prompt(prompt, attempts, tag):
                 
             raw_text = _extract(response, "ТЕКСТ:", ["ПРОМПТ:"], clean=False)
             
-            # УБРАНА проверка GARBLE_RE, так как _clean() ниже сама вырезает невидимые символы.
-            # Оставляем только защиту от сильного "залипания" спецсимволов.
             if len(GARBLE_RE.findall(raw_text)) > 10:
                 print(f"    ⚠️ {tag} попытка {attempt}: сильное искажение символов")
                 continue
