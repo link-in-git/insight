@@ -9,6 +9,7 @@ import json
 import re
 import textwrap
 import unicodedata
+from difflib import SequenceMatcher
 from PIL import Image, ImageDraw, ImageFont
 
 # ================= НАСТРОЙКИ =================
@@ -24,7 +25,10 @@ CF_ACCOUNT_ID = os.getenv("CF_ACCOUNT_ID", "")
 CF_API_TOKEN = os.getenv("CF_API_TOKEN", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_PROXY = os.getenv("GEMINI_PROXY", "")
-GEMINI_MODELS = ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+GEMINI_MODELS = [
+    "gemini-flash-latest", "gemini-flash-lite-latest",
+    "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash",
+]
 GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
 IMAGE_ENGINE = os.getenv("IMAGE_ENGINE", "gemini")
 USED_TOPICS_FILE = os.getenv("USED_TOPICS_FILE", "used_topics.json")
@@ -41,17 +45,13 @@ EMOJI_CHARS = (
     r"\u2B00-\u2BFF"
 )
 
-SPARKS = [
-    "память и воспоминания", "сон и сновидения", "внимание и фокус", "прокрастинация",
-    "эмоции и тревога", "привычки и рутина", "мотивация и цели", "усталость и восстановление",
-    "самовосприятие и самооценка", "отношения и границы", "мышление и решения", "скука и паузы",
-]
-
 PROMPT = """
 Ты — автор канала «Инсайт дня». Коротко, тепло, по делу, без воды.
-ШАГ 1: выбери тему САМ: психология повседневности, работа мозга, привычки, эмоции, сон, память,
-внимание, прокрастинация, отношения с собой. Только проверенные механизмы; НЕ выдумывай исследования,
-имена, вузы, точные годы и цифры. НЕ преувеличивай.
+Тематика канала: популярная психология повседневности, работа мозга, восприятие, память, внимание, сон,
+эмоции и тревога, привычки, мотивация, прокрастинация, самооценка, отношения с собой и границы.
+САМОСТОЯТЕЛЬНО придумай и выбери ОДНУ конкретную, интересную и практически полезную тему/ситуацию в рамках этой тематики.
+Не ограничивайся шаблонными примерами — ищи свежий, неожиданный или редко обсуждаемый повседневный механизм/ситуацию.
+Только проверенные механизмы; НЕ выдумывай исследования, имена, вузы, точные годы и цифры. НЕ преувеличивай.
 ШАГ 2: ПОСТ.
 1. Хук-вопрос или парадокс (до 15 слов), отдельная строка.
 2. Тело 300-500 симв: 2-3 абзаца через пустую строку, эмодзи в начале абзаца; объясни механизм просто и правильно.
@@ -104,28 +104,15 @@ OIL_SUFFIX = (
 # 0. САНИТАР + ФОРМАТИРОВАНИЕ
 # =====================================================
 def _fix_tofu_emoji(s):
-    """Убирает/заменяет эмодзи Unicode 13+, которые ВК рисует как ▯ (например, 🪞)."""
     repl = {
-        "🪞": "🖼️",
-        "🪟": "🖼️",
-        "🪨": "🪨",
-        "🫀": "❤️",
-        "🫁": "💨",
-        "🫂": "🤗",
-        "🫧": "💭",
-        "🫠": "😅",
-        "🫣": "🙈",
-        "🫤": "😕",
-        "🫥": "😶",
-        "🫨": "😵",
+        "🪞": "🖼️", "🪟": "🖼️", "🫀": "❤️", "🫁": "💨",
+        "🫂": "🤗", "🫧": "💭", "🫠": "😅", "🫣": "🙈",
+        "🫤": "😕", "🫥": "😶", "🫨": "😵",
     }
     for k, v in repl.items():
         s = s.replace(k, v)
-    # Остальные редкие эмодзи из блока 1FA70–1FAFF заменяем на безопасные/убираем
-    s = re.sub(r"[\U0001FA70-\U0001FAFF]", "", s)
-    s = s.replace("\ufe0f", "")
-    return s
-
+    s = re.sub(r"[\U0001FA70-\U0001FAFF]", "", s or "")
+    return s.replace("\ufe0f", "")
 
 def _clean(s):
     s = _fix_tofu_emoji(s or "")
@@ -154,34 +141,29 @@ def format_post(text):
         if h:
             text = text.replace(h, "-")
 
-    # 1. Статус 🔒/🔓 всегда отдельным абзацем
+    # Статус 🔒/🔓 (на всякий случай) — отдельным абзацем
     text = re.sub(r"[ \t]*(🔒|🔓)[ \t]*", r"\n\n\1 ", text)
 
-    # 2. Сшиваем реальные дефисные разрывы через любые переносы
+    # Сшиваем дефисные разрывы
     text = re.sub(r"([а-яёa-z,;:])-\s*\n+\s*([а-яёa-z])", r"\1-\2", text, flags=re.I)
     text = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-([а-яёa-z])", r"\1-\2", text, flags=re.I)
 
-    # 3. Любой эмодзи (включая ⚡, ❌, ✅, 💡) в середине текста -> с нового абзаца
+    # Любой эмодзи (⚡, ❌, ✅, 💡 и т.д.) в середине текста -> новый абзац
     text = re.sub(rf"(?<=[.!?…])\s+([{EMOJI_CHARS}])", r"\n\n\1", text)
     text = re.sub(rf"[ \t]+([{EMOJI_CHARS}])", r"\n\n\1", text)
     text = re.sub(rf"(?<!\n)([{EMOJI_CHARS}])", r"\n\n\1", text)
 
-    # 4. Разбиваем по строкам (Gemini часто ставит одиночный \n вместо \n\n)
     lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
     blocks = []
     for ln in lines:
         if not blocks:
             blocks.append(ln)
             continue
-
         prev = blocks[-1]
-        # Эмодзи/статус в начале строки — всегда новый абзац
         if re.match(rf"^([{EMOJI_CHARS}]|🔒|🔓)", ln):
             blocks.append(ln)
-        # Если предыдущий блок — 📌 или ❌/✅ Сохрани, то вопрос идёт с новой строки без пустой
         elif prev.startswith("📌") or re.match(r"^(?:❌|✅)\s*Сохрани", prev):
             blocks.append(ln)
-        # Склеиваем только явный обрыв середины предложения (строчная буква и нет точки в конце prev)
         elif ln[:1].islower() and not prev.endswith((".", "!", "?", "…", ":")):
             blocks[-1] = prev + " " + ln
         elif ln.startswith("-"):
@@ -191,22 +173,18 @@ def format_post(text):
 
     text = "\n\n".join(blocks)
 
-    # 5. Если 📌/❌ Сохрани склеились с вопросом в одну строку — разносим по строкам
+    # 📌 / Сохрани + вопрос с новой строки без пустой строки
     text = re.sub(r"((?:📌|❌|✅)\s*Сохрани[^\n]*?[.!])\s+(?=[А-ЯЁA-Z])", r"\1\n", text)
-    # 📌 + вопрос всегда с одинарным переносом (без пустой строки)
     text = re.sub(r"(📌[^\n]+)\n\n+", r"\1\n", text)
     text = re.sub(r"((?:❌|✅)\s*Сохрани[^\n]+)\n\n+", r"\1\n", text)
 
-    # 6. Внутрисловные дефисы -> неразрывный U+2011
+    # Внутрисловные дефисы -> неразрывный U+2011
     text = re.sub(r"(?<=[а-яёa-z])-(?=[а-яёa-z])", "\u2011", text, flags=re.I)
-
-    # 7. Нормализуем лишние переносы
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text
 
 
 def final_text(t):
-    """Минимальная страховка перед отправкой в ВК/ТГ."""
     t = t or ""
     for ls in LINE_SEPS:
         if ls:
@@ -219,13 +197,64 @@ def final_text(t):
 
 
 # =====================================================
-# 1. ИСТОРИЯ + ДЕДУП
+# 1. ИСТОРИЯ + МЯГКИЙ ДЕДУП (без жёстких категорий)
 # =====================================================
-def _stem_tokens(s):
-    return {w[:6] for w in re.findall(r"[а-яё]{4,}", (s or "").lower())}
+STOPWORDS = {
+    "для","или","при","без","под","над","про","что","как","это","тот","эта","эти",
+    "все","всё","еще","ещё","уже","если","когда","чтобы","тоже","только","себя",
+    "свой","своя","свои","они","она","оно","его","вам","вас","нам","нас","так",
+    "там","тут","чем","тем","кто","кого","кому","был","была","было","были","быть",
+    "есть","нет","очень","много","мало","более","менее","самый","самая","самое","самые",
+    "может","могут","нужно","надо","просто","всегда","никогда","иногда","часто",
+    "редко","почему","зачем","откуда","куда","какой","какая","какое","какие","такой",
+    "такая","такое","такие","этот","этого","этому","этом","этой","эту","который",
+    "которая","которое","которые","которого","которой","которым","которых","человек",
+    "человека","человеку","человеком","люди","людей","людям","людьми","людях"
+}
+
+GENERIC_STEMS = {
+    "тайн", "загад", "загадк", "феном", "явлен", "истор", "почем", "зачем",
+    "мозг", "психол", "механ", "эффект", "причин", "люд", "человек", "жизн",
+    "факт", "секрет", "скрыт", "необъясн", "объясн", "удивител"
+}
+
+RU_ENDINGS = (
+    "иями","ями","ами","иях","ях","ах","иям","ям","ам","ием","ем","ом","им","ым",
+    "ого","его","ому","ему","ых","их","ую","юю","ая","яя","ое","ее","ые","ие",
+    "ый","ий","ой","ей","ию","ия","ии","ие","ть","ти","ит","ет","ут","ют",
+    "ат","ят","ать","ять","ить","ешь","ишь","ете","ите","ал","ял","ил","ел","ала",
+    "яла","ила","ела","али","яли","или","ели","ться","тся","ется","ится","ание",
+    "ение","ания","ения","аний","ений","ностью","ности","ность","ства","ство",
+    "изация","ация","яция","овать","ировать","изм","ист","ова","ево"
+)
+
+def _stem_word(w):
+    w = w.lower().replace("ё", "е")
+    for suf in RU_ENDINGS:
+        if len(w) - len(suf) >= 3 and w.endswith(suf):
+            w = w[:-len(suf)]
+            break
+    for suf in ("а","я","ы","и","е","у","ю","о","ь","й"):
+        if len(w) >= 4 and w.endswith(suf):
+            w = w[:-1]
+            break
+    return w[:6]
+
+def _all_stem_tokens(s):
+    words = re.findall(r"[а-яёa-z]{3,}", (s or "").lower())
+    return {_stem_word(w) for w in words if w not in STOPWORDS}
+
+def _key_tokens(s):
+    toks = _all_stem_tokens(s)
+    key = {t for t in toks if t not in GENERIC_STEMS}
+    return key if key else toks
+
+def _norm_sorted_str(s):
+    toks = _key_tokens(s)
+    return " ".join(sorted(toks))
 
 def _fp_of(theme, headline, text=""):
-    return sorted(_stem_tokens(f"{theme} {headline}"))
+    return sorted(_key_tokens(f"{theme} {headline}"))
 
 def load_history():
     if os.path.exists(USED_TOPICS_FILE):
@@ -236,8 +265,7 @@ def load_history():
             if isinstance(data, list):
                 for d in data:
                     if isinstance(d, dict):
-                        if not d.get("fp"):
-                            d["fp"] = _fp_of(d.get("theme", ""), d.get("headline", ""))
+                        d["fp"] = _fp_of(d.get("theme", ""), d.get("headline", ""))
                         out.append(d)
                     elif isinstance(d, str):
                         out.append({"theme": d, "headline": "", "fp": _fp_of(d, "")})
@@ -254,25 +282,47 @@ def save_history(lst):
         pass
 
 HISTORY = load_history()
-USED_SET = {d.get("theme", "") for d in HISTORY}
-
-def _contain(a, b):
-    return len(a & b) / min(len(a), len(b)) if a and b else 0.0
+USED_SET = {" ".join(d.get("theme", "").lower().split()).strip().rstrip(".,!?;:") for d in HISTORY}
 
 def too_similar(theme, headline):
-    if headline and headline.lower() in [d.get("headline", "").lower() for d in HISTORY]:
+    nh = (headline or "").strip().lower()
+    if nh and any(nh == d.get("headline", "").strip().lower() for d in HISTORY):
         return True
-    nt = _stem_tokens(theme + " " + headline)
-    nh = _stem_tokens(headline)
+
+    nt = _key_tokens(f"{theme} {headline}")
     if not nt:
-        return False
+        return True
+
+    n_norm = _norm_sorted_str(f"{theme} {headline}")
+    n_theme_norm = _norm_sorted_str(theme)
+
     for d in HISTORY:
-        past_fp = set(d.get("fp") or [])
-        if past_fp and _contain(nt, past_fp) >= 0.8:
+        d_theme = d.get("theme", "")
+        d_head = d.get("headline", "")
+        ot = set(d.get("fp") or []) or _key_tokens(f"{d_theme} {d_head}")
+        if not ot:
+            continue
+
+        inter = len(nt & ot)
+        min_len = min(len(nt), len(ot))
+        contain = inter / min_len
+        jaccard = inter / len(nt | ot)
+
+        if min_len <= 2:
+            if inter >= 1 and contain >= 0.99:
+                return True
+        else:
+            if contain >= 0.66 or jaccard >= 0.50:
+                return True
+
+        d_norm = _norm_sorted_str(f"{d_theme} {d_head}")
+        if n_norm and d_norm and SequenceMatcher(None, n_norm, d_norm).ratio() >= 0.80:
             return True
-        oh = _stem_tokens(d.get("headline", ""))
-        if nh and oh and _contain(nh, oh) >= 0.8:
+
+        d_theme_norm = _norm_sorted_str(d_theme)
+        if n_theme_norm and d_theme_norm and SequenceMatcher(None, n_theme_norm, d_theme_norm).ratio() >= 0.78:
             return True
+
     return False
 
 
@@ -297,14 +347,14 @@ def _gemini_session():
         sess.proxies = {"http": GEMINI_PROXY, "https": GEMINI_PROXY}
     return sess
 
-def _gemini_call(model, prompt, sess, temp=0.5):
+def _gemini_call(model, prompt, sess, temp=0.6):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     return sess.post(url, json={
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": temp, "maxOutputTokens": 1500},
     }, timeout=(15, 240))
 
-def _ask_once(prompt, temp=0.5):
+def _ask_once(prompt, temp=0.6):
     sess = _gemini_session()
     for model in GEMINI_MODELS:
         try:
@@ -312,38 +362,31 @@ def _ask_once(prompt, temp=0.5):
         except requests.exceptions.Timeout:
             print(f"    ⚠️ {model}: таймаут, след. модель...")
             continue
-        
         if r.status_code == 404:
             print(f"    ⚠️ {model}: нет модели, пропускаю...")
             continue
-            
         if r.status_code == 429:
-            print(f"    ⚠️ {model}: 429 (превышен лимит), пробую следующую...")
+            print(f"    ⚠️ {model}: 429 (лимит), пробую следующую...")
             continue
-            
         if r.status_code == 503:
             print(f"    ⚠️ {model}: 503 (перегрузка), жду 10с...")
             time.sleep(10)
             continue
-            
         if r.status_code != 200:
             print(f"    ❌ {model} HTTP {r.status_code}: {r.text[:200]}")
             continue
-            
         data = r.json()
         cands = data.get("candidates") or []
         if not cands:
             print(f"    ⚠️ {model}: пустой ответ (возможно, блокировка)")
             continue
-            
         parts = cands[0].get("content", {}).get("parts", [])
         text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
         if text:
             return text
-            
     return ""
 
-def ask_llm(prompt, temp=0.5):
+def ask_llm(prompt, temp=0.6):
     return _ask_once(prompt, temp)
 
 def proofread_headline(headline):
@@ -365,6 +408,20 @@ def proofread_headline(headline):
 # =====================================================
 # 3. ГЕНЕРАЦИЯ ПОСТА
 # =====================================================
+def build_history_block(limit=100):
+    items = []
+    for d in HISTORY[-limit:]:
+        th = (d.get("theme") or "").strip()
+        hd = (d.get("headline") or "").strip()
+        if th or hd:
+            items.append(f"- {th}" + (f" | {hd}" if hd else ""))
+    if not items:
+        return ""
+    return (
+        "\nУЖЕ ОПУБЛИКОВАНО (НЕ ПОВТОРЯЙ эти темы и не пиши их перефразы/синонимы):\n"
+        + "\n".join(items) + "\n"
+    )
+
 def _try_prompt(prompt, attempts, tag):
     for attempt in range(1, attempts + 1):
         try:
@@ -373,36 +430,38 @@ def _try_prompt(prompt, attempts, tag):
                 print(f"    ⚠️ {tag} попытка {attempt}: модель не ответила")
                 time.sleep(3 * attempt)
                 continue
-                
+
             raw_text = _extract(response, "ТЕКСТ:", ["ПРОМПТ:"], clean=False)
-            
+
             if len(GARBLE_RE.findall(raw_text)) > 10:
                 print(f"    ⚠️ {tag} попытка {attempt}: сильное искажение символов")
                 continue
-                
+
             theme = _extract(response, "ТЕМА:", ["ЗАГОЛОВОК:", "ТЕКСТ:", "ПРОМПТ:"])
             headline = _extract(response, "ЗАГОЛОВОК:", ["ТЕКСТ:", "ПРОМПТ:"])
             text = _clean(raw_text)
             img_prompt = _extract(response, "ПРОМПТ:", [])
-            
-            if not theme or not text or not img_prompt:
+
+            if not theme or not text:
                 print(f"    ⚠️ {tag} попытка {attempt}: неполный формат. Сырой: {response[:200]!r}")
                 continue
-                
+            if not img_prompt:
+                img_prompt = f"{theme}, {headline}"
+
             headline = proofread_headline(headline)
             norm = " ".join(theme.lower().split()).strip().rstrip(".,!?;:")
-            
+
             if norm in USED_SET or too_similar(theme, headline):
-                print(f"    ⚠️ {tag} попытка {attempt}: повтор/перефраз")
+                print(f"    ⚠️ {tag} попытка {attempt}: точный повтор/перефраз ({theme!r})")
                 continue
-                
+
             fp = _fp_of(theme, headline, text)
             HISTORY.append({"theme": norm, "headline": headline, "fp": fp})
             USED_SET.add(norm)
             save_history(HISTORY)
             print(f"✅ Пост готов! Тема: «{theme}»")
             return headline, text, img_prompt
-            
+
         except Exception as e:
             print(f"❌ {tag} ошибка (попытка {attempt}): {e}")
             time.sleep(3 * attempt)
@@ -410,16 +469,11 @@ def _try_prompt(prompt, attempts, tag):
 
 def generate_post():
     print(f"\n[{time.strftime('%H:%M:%S')}] Инсайт, генерирую (в базе {len(HISTORY)} тем)")
-    spark = random.choice(SPARKS)
-    recent = [d.get("theme", "") for d in HISTORY[-8:]]
-    prompt = PROMPT + (
-        f"\n\nСЛУЧАЙНАЯ ИСКРА (НЕ ограничение): {spark}.\n"
-        f"НЕ ПОВТОРЯЙ недавние темы: {'; '.join(recent)}\n"
-    )
+    prompt = PROMPT + build_history_block(100)
     h, t, p = _try_prompt(prompt, 5, "основной")
     if not t:
         print("    ⚠️ Основной промпт не дал поста — пробую запасной...")
-        h, t, p = _try_prompt(FALLBACK_PROMPT, 2, "запасной")
+        h, t, p = _try_prompt(FALLBACK_PROMPT + build_history_block(100), 2, "запасной")
     return h, t, p
 
 
@@ -611,7 +665,6 @@ def post_to_vk(text, image_path=None):
     text = final_text(text)
     if TG_CHANNEL_URL:
         text = f"{text}\n\n🔵 Посты каждый день и в Telegram:\n{TG_CHANNEL_URL}"
-    print("    ОТПРАВКА ВК:", repr(text[:220]))
     print("    [2/2] Публикую пост...")
     params = {"owner_id": owner_id, "message": text, "from_group": 1, "attachments": att}
     post = vk_request("wall.post", VK_GROUP_TOKEN, **params)
