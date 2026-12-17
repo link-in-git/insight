@@ -141,7 +141,7 @@ def format_post(text):
         if h:
             text = text.replace(h, "-")
 
-    # Статус 🔒/🔓 (на всякий случай) — отдельным абзацем
+    # Статус 🔒/🔓 (если попадётся) — отдельным абзацем
     text = re.sub(r"[ \t]*(🔒|🔓)[ \t]*", r"\n\n\1 ", text)
 
     # Сшиваем дефисные разрывы
@@ -403,9 +403,12 @@ def _is_complete_text(text):
     t = (text or "").strip()
     if len(t) < 120:
         return False
-    if re.search(r"[а-яёa-z0-9]$", t, flags=re.I):
+    t_check = re.sub(rf"[{EMOJI_CHARS}\s]+$", "", t)
+    if not t_check:
         return False
-    if not re.search(r"[.!?…]", t[-5:]):
+    if re.search(r"[а-яёa-z0-9]$", t_check, flags=re.I):
+        return False
+    if not re.search(r"[.!?…]", t_check[-5:]):
         return False
     return True
 
@@ -463,9 +466,11 @@ def _try_prompt(prompt, attempts, tag):
             theme = _extract(response, "ТЕМА:", ["ЗАГОЛОВОК:", "ТЕКСТ:", "ПРОМПТ:"])
             headline = _extract(response, "ЗАГОЛОВОК:", ["ТЕКСТ:", "ПРОМПТ:"])
             text = _clean(raw_text)
+
             if not _is_complete_text(text):
-    print(f"    ⚠️ {tag} попытка {attempt}: текст оборван или слишком короткий (len={len(text)})")
-    continue
+                print(f"    ⚠️ {tag} попытка {attempt}: текст оборван или слишком короткий (len={len(text)})")
+                continue
+
             img_prompt = _extract(response, "ПРОМПТ:", [])
 
             if not theme or not text:
