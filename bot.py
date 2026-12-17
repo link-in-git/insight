@@ -349,10 +349,18 @@ def _gemini_session():
 
 def _gemini_call(model, prompt, sess, temp=0.6):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    return sess.post(url, json={
+    gen_cfg = {"temperature": temp, "maxOutputTokens": 4096}
+    if "2.5" in model:
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+    body = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": temp, "maxOutputTokens": 1500},
-    }, timeout=(15, 240))
+        "generationConfig": gen_cfg,
+    }
+    r = sess.post(url, json=body, timeout=(15, 240))
+    if r.status_code == 400 and "thinkingConfig" in body["generationConfig"]:
+        body["generationConfig"].pop("thinkingConfig", None)
+        r = sess.post(url, json=body, timeout=(15, 240))
+    return r
 
 def _ask_once(prompt, temp=0.6):
     sess = _gemini_session()
@@ -380,11 +388,26 @@ def _ask_once(prompt, temp=0.6):
         if not cands:
             print(f"    ⚠️ {model}: пустой ответ (возможно, блокировка)")
             continue
-        parts = cands[0].get("content", {}).get("parts", [])
+        cand = cands[0]
+        finish = cand.get("finishReason", "")
+        if finish in ("MAX_TOKENS", "SAFETY", "RECITATION"):
+            print(f"    ⚠️ {model}: ответ оборван/заблокирован ({finish}), пробую следующую...")
+            continue
+        parts = cand.get("content", {}).get("parts", [])
         text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
         if text:
             return text
     return ""
+
+def _is_complete_text(text):
+    t = (text or "").strip()
+    if len(t) < 120:
+        return False
+    if re.search(r"[а-яёa-z0-9]$", t, flags=re.I):
+        return False
+    if not re.search(r"[.!?…]", t[-5:]):
+        return False
+    return True
 
 def ask_llm(prompt, temp=0.6):
     return _ask_once(prompt, temp)
@@ -440,6 +463,9 @@ def _try_prompt(prompt, attempts, tag):
             theme = _extract(response, "ТЕМА:", ["ЗАГОЛОВОК:", "ТЕКСТ:", "ПРОМПТ:"])
             headline = _extract(response, "ЗАГОЛОВОК:", ["ТЕКСТ:", "ПРОМПТ:"])
             text = _clean(raw_text)
+            if not _is_complete_text(text):
+    print(f"    ⚠️ {tag} попытка {attempt}: текст оборван или слишком короткий (len={len(text)})")
+    continue
             img_prompt = _extract(response, "ПРОМПТ:", [])
 
             if not theme or not text:
