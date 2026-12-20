@@ -1,8 +1,6 @@
 import requests
 import time
-import random
 import os
-import sys
 import base64
 import io
 import json
@@ -12,32 +10,35 @@ import unicodedata
 from difflib import SequenceMatcher
 from PIL import Image, ImageDraw, ImageFont
 
-# ================= НАСТРОЙКИ =================
-TG_TOKEN = os.getenv("TG_TOKEN", "")
-TG_CHANNEL = os.getenv("TG_CHANNEL", "")
-TG_CHANNEL_URL = os.getenv("TG_CHANNEL_URL", "")
+# ================= НАСТРОЙКИ (ТОЛЬКО VK + ИИ) =================
 VK_TOKEN = os.getenv("VK_TOKEN", "")
 VK_GROUP_TOKEN = os.getenv("VK_GROUP_TOKEN", "")
 VK_GROUP_ID = os.getenv("VK_GROUP_ID", "")
-VK_GROUP_URL = os.getenv("VK_GROUP_URL", "")
 VK_API_VERSION = "5.199"
+
 CF_ACCOUNT_ID = os.getenv("CF_ACCOUNT_ID", "")
 CF_API_TOKEN = os.getenv("CF_API_TOKEN", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_PROXY = os.getenv("GEMINI_PROXY", "")
+
 GEMINI_MODELS = [
-    "gemini-flash-latest", "gemini-flash-lite-latest",
-    "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
 ]
 GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
-IMAGE_ENGINE = os.getenv("IMAGE_ENGINE", "gemini")
+
 USED_TOPICS_FILE = os.getenv("USED_TOPICS_FILE", "used_topics.json")
 MAX_USED_TOPICS = 1000
 
 GARBLE_RE = re.compile(r"[\u0300-\u036f\u1d00-\ud7ff\u200b-\u200f\ufeff\u00ad\u2060]")
 LINE_SEPS = ("\u2028", "\u2029", "\u000b", "\u000c")
-HYPHEN_VARIANTS = ("\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015",
-                   "\ufe58", "\ufe63", "\uff0d", "\u00ad")
+HYPHEN_VARIANTS = (
+    "\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015",
+    "\ufe58", "\ufe63", "\uff0d", "\u00ad"
+)
 
 EMOJI_CHARS = (
     r"\U0001F000-\U0001FAFF"
@@ -126,7 +127,7 @@ OIL_SUFFIX = (
 
 
 # =====================================================
-# 0. САНИТАР + ФОРМАТИРОВАНИЕ
+# 0. САНИТАР + ФОРМАТИРОВАНИЕ ДЛЯ VK
 # =====================================================
 def _fix_tofu_emoji(s):
     repl = {
@@ -139,6 +140,7 @@ def _fix_tofu_emoji(s):
     s = re.sub(r"[\U0001FA70-\U0001FAFF]", "", s or "")
     return s.replace("\ufe0f", "")
 
+
 def _clean(s):
     s = _fix_tofu_emoji(s or "")
     s = s.replace("**", "").replace("*", "").replace("#", "").replace("`", "")
@@ -150,9 +152,11 @@ def _clean(s):
         if h:
             s = s.replace(h, "-")
     s = unicodedata.normalize("NFKC", s)
-    s = "".join(ch for ch in s
-                if unicodedata.category(ch) not in ("Mn", "Cf", "Co")
-                and not (0x1D00 <= ord(ch) <= 0x1D7F))
+    s = "".join(
+        ch for ch in s
+        if unicodedata.category(ch) not in ("Mn", "Cf", "Co")
+        and not (0x1D00 <= ord(ch) <= 0x1D7F)
+    )
     return "\n".join(ln.strip() for ln in s.split("\n")).strip()
 
 
@@ -166,14 +170,11 @@ def format_post(text):
         if h:
             text = text.replace(h, "-")
 
-    # Статус 🔒/🔓 (если попадётся) — отдельным абзацем
-    text = re.sub(r"[ \t]*(🔒|🔓)[ \t]*", r"\n\n\1 ", text)
-
     # Сшиваем дефисные разрывы
     text = re.sub(r"([а-яёa-z,;:])-\s*\n+\s*([а-яёa-z])", r"\1-\2", text, flags=re.I)
     text = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-([а-яёa-z])", r"\1-\2", text, flags=re.I)
 
-    # Любой эмодзи (⚡, ❌, ✅, 💡 и т.д.) в середине текста -> новый абзац
+    # Любой эмодзи в середине текста -> новый абзац
     text = re.sub(rf"(?<=[.!?…])\s+([{EMOJI_CHARS}])", r"\n\n\1", text)
     text = re.sub(rf"[ \t]+([{EMOJI_CHARS}])", r"\n\n\1", text)
     text = re.sub(rf"(?<!\n)([{EMOJI_CHARS}])", r"\n\n\1", text)
@@ -185,7 +186,7 @@ def format_post(text):
             blocks.append(ln)
             continue
         prev = blocks[-1]
-        if re.match(rf"^([{EMOJI_CHARS}]|🔒|🔓)", ln):
+        if re.match(rf"^([{EMOJI_CHARS}])", ln):
             blocks.append(ln)
         elif prev.startswith("📌") or re.match(r"^(?:❌|✅)\s*Сохрани", prev):
             blocks.append(ln)
@@ -203,7 +204,7 @@ def format_post(text):
     text = re.sub(r"(📌[^\n]+)\n\n+", r"\1\n", text)
     text = re.sub(r"((?:❌|✅)\s*Сохрани[^\n]+)\n\n+", r"\1\n", text)
 
-    # Внутрисловные дефисы -> неразрывный U+2011
+    # Внутрисловные дефисы -> неразрывный U+2011 (ВК не рвёт слова)
     text = re.sub(r"(?<=[а-яёa-z])-(?=[а-яёa-z])", "\u2011", text, flags=re.I)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text
@@ -222,7 +223,7 @@ def final_text(t):
 
 
 # =====================================================
-# 1. ИСТОРИЯ + МЯГКИЙ ДЕДУП (без жёстких категорий)
+# 1. ИСТОРИЯ + МЯГКИЙ ДЕДУП
 # =====================================================
 STOPWORDS = {
     "для","или","при","без","под","над","про","что","как","это","тот","эта","эти",
@@ -253,6 +254,7 @@ RU_ENDINGS = (
     "изация","ация","яция","овать","ировать","изм","ист","ова","ево"
 )
 
+
 def _stem_word(w):
     w = w.lower().replace("ё", "е")
     for suf in RU_ENDINGS:
@@ -265,21 +267,25 @@ def _stem_word(w):
             break
     return w[:6]
 
+
 def _all_stem_tokens(s):
     words = re.findall(r"[а-яёa-z]{3,}", (s or "").lower())
     return {_stem_word(w) for w in words if w not in STOPWORDS}
+
 
 def _key_tokens(s):
     toks = _all_stem_tokens(s)
     key = {t for t in toks if t not in GENERIC_STEMS}
     return key if key else toks
 
-def _norm_sorted_str(s):
-    toks = _key_tokens(s)
-    return " ".join(sorted(toks))
 
-def _fp_of(theme, headline, text=""):
+def _norm_sorted_str(s):
+    return " ".join(sorted(_key_tokens(s)))
+
+
+def _fp_of(theme, headline):
     return sorted(_key_tokens(f"{theme} {headline}"))
+
 
 def load_history():
     if os.path.exists(USED_TOPICS_FILE):
@@ -299,6 +305,7 @@ def load_history():
             pass
     return []
 
+
 def save_history(lst):
     try:
         with open(USED_TOPICS_FILE, "w", encoding="utf-8") as f:
@@ -306,8 +313,13 @@ def save_history(lst):
     except Exception:
         pass
 
+
 HISTORY = load_history()
-USED_SET = {" ".join(d.get("theme", "").lower().split()).strip().rstrip(".,!?;:") for d in HISTORY}
+USED_SET = {
+    " ".join(d.get("theme", "").lower().split()).strip().rstrip(".,!?;:")
+    for d in HISTORY
+}
+
 
 def too_similar(theme, headline):
     nh = (headline or "").strip().lower()
@@ -351,8 +363,23 @@ def too_similar(theme, headline):
     return False
 
 
+def build_history_block(limit=100):
+    items = []
+    for d in HISTORY[-limit:]:
+        th = (d.get("theme") or "").strip()
+        hd = (d.get("headline") or "").strip()
+        if th or hd:
+            items.append(f"- {th}" + (f" | {hd}" if hd else ""))
+    if not items:
+        return ""
+    return (
+        "\nУЖЕ ОПУБЛИКОВАНО (НЕ ПОВТОРЯЙ эти темы и не пиши их перефразы/синонимы):\n"
+        + "\n".join(items) + "\n"
+    )
+
+
 # =====================================================
-# 2. GEMINI
+# 2. GEMINI (ТЕКСТ)
 # =====================================================
 def _extract(response, marker, next_markers, clean=True):
     i = response.find(marker)
@@ -365,12 +392,14 @@ def _extract(response, marker, next_markers, clean=True):
     seg = response[start:end]
     return _clean(seg) if clean else seg.strip()
 
+
 def _gemini_session():
     sess = requests.Session()
     sess.headers.update({"x-goog-api-key": GEMINI_API_KEY})
     if GEMINI_PROXY:
         sess.proxies = {"http": GEMINI_PROXY, "https": GEMINI_PROXY}
     return sess
+
 
 def _gemini_call(model, prompt, sess, temp=0.5):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -386,6 +415,7 @@ def _gemini_call(model, prompt, sess, temp=0.5):
         body["generationConfig"].pop("thinkingConfig", None)
         r = sess.post(url, json=body, timeout=(15, 240))
     return r
+
 
 def _ask_once(prompt, temp=0.5):
     sess = _gemini_session()
@@ -424,6 +454,7 @@ def _ask_once(prompt, temp=0.5):
             return text
     return ""
 
+
 def _is_complete_text(text):
     t = (text or "").strip()
     if len(t) < 120:
@@ -437,8 +468,6 @@ def _is_complete_text(text):
         return False
     return True
 
-def ask_llm(prompt, temp=0.5):
-    return _ask_once(prompt, temp)
 
 def proofread_headline(headline):
     cur = headline
@@ -459,24 +488,10 @@ def proofread_headline(headline):
 # =====================================================
 # 3. ГЕНЕРАЦИЯ ПОСТА
 # =====================================================
-def build_history_block(limit=100):
-    items = []
-    for d in HISTORY[-limit:]:
-        th = (d.get("theme") or "").strip()
-        hd = (d.get("headline") or "").strip()
-        if th or hd:
-            items.append(f"- {th}" + (f" | {hd}" if hd else ""))
-    if not items:
-        return ""
-    return (
-        "\nУЖЕ ОПУБЛИКОВАНО (НЕ ПОВТОРЯЙ эти темы и не пиши их перефразы/синонимы):\n"
-        + "\n".join(items) + "\n"
-    )
-
 def _try_prompt(prompt, attempts, tag):
     for attempt in range(1, attempts + 1):
         try:
-            response = ask_llm(prompt)
+            response = _ask_once(prompt)
             if not response:
                 print(f"    ⚠️ {tag} попытка {attempt}: модель не ответила")
                 time.sleep(3 * attempt)
@@ -497,9 +512,8 @@ def _try_prompt(prompt, attempts, tag):
                 continue
 
             img_prompt = _extract(response, "ПРОМПТ:", [])
-
             if not theme or not text:
-                print(f"    ⚠️ {tag} попытка {attempt}: неполный формат. Сырой: {response[:200]!r}")
+                print(f"    ⚠️ {tag} попытка {attempt}: неполный формат")
                 continue
             if not img_prompt:
                 img_prompt = f"{theme}, {headline}"
@@ -508,10 +522,10 @@ def _try_prompt(prompt, attempts, tag):
             norm = " ".join(theme.lower().split()).strip().rstrip(".,!?;:")
 
             if norm in USED_SET or too_similar(theme, headline):
-                print(f"    ⚠️ {tag} попытка {attempt}: точный повтор/перефраз ({theme!r})")
+                print(f"    ⚠️ {tag} попытка {attempt}: повтор/перефраз ({theme!r})")
                 continue
 
-            fp = _fp_of(theme, headline, text)
+            fp = _fp_of(theme, headline)
             HISTORY.append({"theme": norm, "headline": headline, "fp": fp})
             USED_SET.add(norm)
             save_history(HISTORY)
@@ -523,8 +537,9 @@ def _try_prompt(prompt, attempts, tag):
             time.sleep(3 * attempt)
     return "", "", ""
 
+
 def generate_post():
-    print(f"\n[{time.strftime('%H:%M:%S')}] Инсайт, генерирую (в базе {len(HISTORY)} тем)")
+    print(f"\n[{time.strftime('%H:%M:%S')}] Генерирую пост (в базе {len(HISTORY)} тем)")
     prompt = PROMPT + build_history_block(100)
     h, t, p = _try_prompt(prompt, 5, "основной")
     if not t:
@@ -539,13 +554,17 @@ def generate_post():
 def _final_prompt(prompt):
     return f"{STYLE_PREFIX}{prompt}{OIL_SUFFIX}"
 
+
 def generate_image_gemini(prompt):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_IMAGE_MODEL}:generateContent"
     sess = _gemini_session()
     for attempt in range(1, 5):
         try:
-            r = sess.post(url, json={"contents": [{"parts": [{"text": _final_prompt(prompt)}]}]},
-                          timeout=(15, 240))
+            r = sess.post(
+                url,
+                json={"contents": [{"parts": [{"text": _final_prompt(prompt)}]}]},
+                timeout=(15, 240),
+            )
             if r.status_code in (429, 503):
                 print(f"    ⚠️ Gemini-image {r.status_code}, жду 30с ({attempt}/4)...")
                 time.sleep(30)
@@ -570,9 +589,12 @@ def generate_image_gemini(prompt):
             time.sleep(3 * attempt)
     return None
 
+
 def generate_image_cloudflare(prompt):
-    url = (f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}"
-           f"/ai/run/@cf/black-forest-labs/flux-1-schnell")
+    url = (
+        f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}"
+        f"/ai/run/@cf/black-forest-labs/flux-1-schnell"
+    )
     sess = requests.Session()
     sess.headers.update({"Authorization": f"Bearer {CF_API_TOKEN}"})
     sess.proxies = {}
@@ -605,19 +627,13 @@ def generate_image_cloudflare(prompt):
             time.sleep(3 * attempt)
     return None
 
+
 def make_image(prompt):
-    for round_num in range(1, 3):
-        if IMAGE_ENGINE == "gemini":
-            img = generate_image_gemini(prompt)
-            if img:
-                return img
-            print("    ⚠️ Gemini не смог, пробую Cloudflare...")
-        img = generate_image_cloudflare(prompt)
-        if img:
-            return img
-        print(f"    ⚠️ Раунд {round_num}: картинки нет, повторяю...")
-        time.sleep(5)
-    return None
+    img = generate_image_gemini(prompt)
+    if img:
+        return img
+    print("    ⚠️ Gemini не смог, пробую Cloudflare...")
+    return generate_image_cloudflare(prompt)
 
 
 # =====================================================
@@ -630,9 +646,12 @@ def add_text_to_image(image_path, headline):
         img = Image.open(image_path).convert("RGBA")
         w, h = img.size
         font = None
-        for path in ["C:\\Windows\\Fonts\\arialbd.ttf", "C:\\Windows\\Fonts\\arial.ttf",
-                     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-                     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]:
+        for path in [
+            "C:\\Windows\\Fonts\\arialbd.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        ]:
             try:
                 font = ImageFont.truetype(path, 48)
                 break
@@ -640,6 +659,7 @@ def add_text_to_image(image_path, headline):
                 continue
         if font is None:
             font = ImageFont.load_default()
+
         lines = textwrap.wrap(headline, width=22) or [headline]
         lh, pad = 58, 28
         box = len(lines) * lh + pad * 2
@@ -661,11 +681,12 @@ def add_text_to_image(image_path, headline):
 
 
 # =====================================================
-# 6. ВК
+# 6. ВКОНТАКТЕ
 # =====================================================
 def vk_request(method, token, **params):
     params.update({"access_token": token, "v": VK_API_VERSION})
     return requests.post(f"https://api.vk.com/method/{method}", data=params, timeout=60).json()
+
 
 def vk_upload_photo(image_path, gid):
     last = None
@@ -678,8 +699,11 @@ def vk_upload_photo(image_path, gid):
             sess = requests.Session()
             sess.proxies = {}
             with open(image_path, "rb") as f:
-                r = sess.post(upload_url,
-                              files={"file1": ("upload.jpg", f, "image/jpeg")}, timeout=120)
+                r = sess.post(
+                    upload_url,
+                    files={"file1": ("upload.jpg", f, "image/jpeg")},
+                    timeout=120,
+                )
             try:
                 ud = r.json()
             except Exception:
@@ -701,16 +725,19 @@ def vk_upload_photo(image_path, gid):
             time.sleep(2 * t)
     raise RuntimeError(f"фото не загружено: {last}")
 
+
 def post_to_vk(text, image_path=None):
     print("\n[-] ВК...")
     if not VK_GROUP_TOKEN or not VK_GROUP_ID:
-        print("⚠️ пропуск ВК: нет токена/ID")
+        print("⚠️ пропуск ВК: нет VK_GROUP_TOKEN или VK_GROUP_ID")
         return False
     if not image_path or not os.path.exists(image_path):
         print("🚫 Нет фото — ВК НЕ публикуем")
         return False
+
     gid = str(VK_GROUP_ID).lstrip("-")
     owner_id = -int(gid)
+
     print("    [1/2] Загружаю фото...")
     try:
         att = vk_upload_photo(image_path, gid)
@@ -718,109 +745,67 @@ def post_to_vk(text, image_path=None):
     except Exception as e:
         print(f"    🚫 Фото не загружено: {e} — ВК НЕ публикуем")
         return False
+
     text = final_text(text)
-    if TG_CHANNEL_URL:
-        text = f"{text}\n\n🔵 Посты каждый день и в Telegram:\n{TG_CHANNEL_URL}"
     print("    [2/2] Публикую пост...")
-    params = {"owner_id": owner_id, "message": text, "from_group": 1, "attachments": att}
+    params = {
+        "owner_id": owner_id,
+        "message": text,
+        "from_group": 1,
+        "attachments": att,
+    }
     post = vk_request("wall.post", VK_GROUP_TOKEN, **params)
     if "error" in post:
         print(f"    ❌ wall.post: {post['error']}")
         return False
+
     print(f"    ✅ ВК опубликован. ID: {post['response']['post_id']}")
     return True
 
 
 # =====================================================
-# 7. TELEGRAM
-# =====================================================
-def _tg_request(method, data=None, files=None):
-    for attempt in range(1, 6):
-        try:
-            r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/{method}",
-                              data=data, files=files, timeout=60)
-            if r.status_code == 429:
-                ra = r.json().get("parameters", {}).get("retry_after", 30)
-                time.sleep(ra + 10 + attempt * 5)
-                continue
-            return r
-        except Exception as e:
-            print(f"⚠️ ТГ ({attempt}): {e}")
-            time.sleep(10 * attempt)
-    return None
-
-def post_to_telegram(text, image_path=None):
-    if not TG_TOKEN or not TG_CHANNEL:
-        print("⚠️ пропуск ТГ: нет токена/канала")
-        return False
-    print("\n[-] Telegram...")
-    if not image_path or not os.path.exists(image_path):
-        print("🚫 Нет фото — Telegram НЕ публикуем")
-        return False
-    text = final_text(text)
-    link = f"\n\n🔵 Посты каждый день и в ВК:\n{VK_GROUP_URL}" if VK_GROUP_URL else ""
-    full = text + link
-    if len(full) <= 1024:
-        caption, extra = full, None
-    else:
-        caption, extra = final_text(text.split("\n")[0][:200]), full
-    print("    ОТПРАВКА ТГ:", repr(caption[:220]))
-    with open(image_path, "rb") as ph:
-        r = _tg_request("sendPhoto",
-                        data={"chat_id": TG_CHANNEL, "caption": caption},
-                        files={"photo": ("image.jpg", ph, "image/jpeg")})
-    ok = False
-    if r is not None and r.status_code == 200:
-        print("✅ Telegram: фото")
-        ok = True
-        if extra:
-            r2 = _tg_request("sendMessage", data={"chat_id": TG_CHANNEL, "text": extra})
-            if r2 is not None and r2.status_code == 200:
-                print("✅ Telegram: полный текст")
-            else:
-                print(f"❌ ТГ текст: {r2.text[:200] if r2 is not None else 'нет ответа'}")
-    else:
-        print(f"❌ ТГ: {r.text[:200] if r is not None else 'нет ответа'}")
-    return ok
-
-
-# =====================================================
-# 8. ПРОГОН
+# 7. ПРОГОН
 # =====================================================
 def run_once():
     try:
         headline, text, img_prompt = generate_post()
-        text = format_post(_clean(text))
         if not text or not img_prompt:
-            print("🚫 ИТОГ: поста НЕТ — генерация не дала валидный текст/промпт")
+            print("🚫 ИТОГ: поста НЕТ — генерация не дала текст/промпт")
             return False
+
+        text = format_post(_clean(text))
         image_path = make_image(img_prompt)
         if not image_path:
-            print("🚫 ИТОГ: поста НЕТ — картинка не получена ни одним движком")
+            print("🚫 ИТОГ: поста НЕТ — картинка не получена")
             return False
+
         if headline:
             image_path = add_text_to_image(image_path, headline)
-        ok_vk = post_to_vk(text, image_path)
-        ok_tg = post_to_telegram(text, image_path)
+
+        ok = post_to_vk(text, image_path)
+
         if image_path and os.path.exists(image_path):
             os.remove(image_path)
             print("🗑️ временный файл удалён")
-        if ok_vk or ok_tg:
-            print(f"✅ ИТОГ: пост опубликован (ВК={ok_vk}, ТГ={ok_tg})")
+
+        if ok:
+            print("✅ ИТОГ: пост опубликован в ВК")
             return True
-        print("🚫 ИТОГ: поста НЕТ — обе площадки отказали")
+        print("🚫 ИТОГ: пост НЕ опубликован")
         return False
     except Exception as e:
-        print(f"💥 ИТОГ: поста НЕТ — исключение: {e}")
-        import traceback; traceback.print_exc()
+        print(f"💥 ИТОГ: исключение: {e}")
+        import traceback
+        traceback.print_exc()
         return False
+
 
 if __name__ == "__main__":
     if os.getenv("RUN_ONCE") == "1":
-        print("🚀 GitHub Actions: Инсайт дня")
-        sys.exit(0 if run_once() else 1)
+        print("🚀 GitHub Actions: Инсайт дня (VK)")
+        run_once()
     else:
-        print("🚀 локальный цикл: Инсайт дня")
+        print("🚀 локальный цикл: Инсайт дня (VK)")
         while True:
             run_once()
             time.sleep(14400)
